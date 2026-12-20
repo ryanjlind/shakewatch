@@ -3,50 +3,69 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>ShakeWatch admin: data quality</title>
+    <title>ShakeWatch · DQ recorder</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;700&display=swap">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
 </head>
 <body>
-    <header class="top">
-        <h1>Data quality</h1>
-        <a href="{{ url_for('main.index') }}">Map</a>
-        <label>Window
-            <select id="window">
-                <option value="1d">24 hours</option>
-                <option value="7d">7 days</option>
-                <option value="30d" selected>30 days</option>
-                <option value="365d">1 year</option>
-                <option value="3650d">10 years</option>
-                <option value="all">All</option>
-            </select>
-        </label>
-        <div id="tally" class="tally"></div>
+    <header class="plate">
+        <div class="maker">
+            <span class="brand">SHAKEWATCH</span>
+            <span class="model">DQ-1 data quality recorder</span>
+        </div>
+        <nav class="speeds" id="window" role="radiogroup" aria-label="Window">
+            <button type="button" data-w="1d">24H</button>
+            <button type="button" data-w="7d">7D</button>
+            <button type="button" data-w="30d" aria-checked="true">30D</button>
+            <button type="button" data-w="365d">1Y</button>
+            <button type="button" data-w="3650d">10Y</button>
+            <button type="button" data-w="all">ALL</button>
+        </nav>
+        <div class="readout" id="clock"></div>
+        <div class="tally" id="tally"></div>
+        <a class="maplink" href="{{ url_for('main.index') }}">Map &rarr;</a>
     </header>
 
-    <main>
-        <section id="errors">
-            <h2>Errors</h2>
-            <div class="checks"></div>
+    <main class="deck">
+        <section class="drum" id="drum" aria-label="Check traces">
+            <div class="axis" id="axis"></div>
+            <div class="strips" id="strips"></div>
+            <div class="cursor hidden" id="cursor"></div>
         </section>
-        <section id="mismatches">
-            <h2>Mismatches between CSV and GeoJSON</h2>
-            <div class="checks"></div>
-        </section>
-        <section id="uncertainty">
-            <h2>Measurement uncertainty <span class="sub">events_csv</span></h2>
-            <div class="checks"></div>
-            <div class="histograms"></div>
-            <div class="breakdowns"></div>
-        </section>
-        <section id="other">
-            <h2>Freshness, volume and completeness</h2>
-            <div class="checks"></div>
-            <div class="volume"></div>
-            <div class="mc"></div>
-        </section>
+
+        <aside class="side" id="side">
+            <div class="panel" id="hists">
+                <div class="panel-head">
+                    <h2>Uncertainty <small>events_csv</small></h2>
+                    <span class="links">
+                        <button type="button" class="linkbtn" data-breakdown="net">by network</button>
+                        <button type="button" class="linkbtn" data-breakdown="magType">by magType</button>
+                    </span>
+                </div>
+                <div class="hist-row" id="histRow"></div>
+            </div>
+            <div class="panel grow" id="volumePanel">
+                <div class="panel-head"><h2>Events per UTC day <small>events_geojson &middot; dashed = trailing 28-day mean &middot; red = &gt;3&sigma;</small></h2></div>
+                <div class="chart" id="volume"></div>
+            </div>
+            <div class="panel grow" id="mcPanel">
+                <div class="panel-head"><h2>Magnitude of completeness <small>max curvature by network &times; month; darker = less complete</small></h2></div>
+                <div class="chart" id="mc"></div>
+            </div>
+
+            <div class="sheet hidden" id="sheet" role="dialog" aria-modal="false" aria-labelledby="sheetTitle">
+                <div class="sheet-head">
+                    <h2 id="sheetTitle"></h2>
+                    <button type="button" class="close" id="sheetClose" aria-label="Close">&times;</button>
+                </div>
+                <div class="sheet-body" id="sheetBody"></div>
+            </div>
+        </aside>
     </main>
 
-    <div id="tooltip" class="tooltip hidden" role="status"></div>
+    <div id="tip" class="tip hidden" role="status"></div>
     <script type="module" src="{{ url_for('static', filename='js/admin.js') }}"></script>
 </body>
 </html>

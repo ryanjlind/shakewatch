@@ -104,6 +104,39 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+STEPS = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(weeks=1)}
+
+
+def _step(since: datetime | None) -> str:
+    if since is None or (_now() - since).days > 400:
+        return "week"
+    return "hour" if (_now() - since).days <= 7 else "day"
+
+
+def _floor(dt: datetime, step: str) -> datetime:
+    dt = dt.replace(minute=0, second=0, microsecond=0)
+    if step != "hour":
+        dt = dt.replace(hour=0)
+    if step == "week":
+        dt -= timedelta(days=dt.weekday())  # matches date_trunc('week'): Monday
+    return dt
+
+
+def _trace(cur, flagged_sql: str, since: datetime | None) -> dict:
+    """Flagged rows per time bucket over the window. flagged_sql selects one column, t."""
+    step = _step(since)
+    rows = dict(cur.execute(
+        f"SELECT date_trunc('{step}', t), count(*) FROM ({flagged_sql}) WHERE t IS NOT NULL GROUP BY 1"
+    ).fetchall())
+    end = _floor(_now(), step)
+    start = _floor(since, step) if since else min(rows, default=end)
+    counts, cur_b = [], start
+    while cur_b <= end:
+        counts.append(int(rows.get(cur_b, 0)))
+        cur_b += STEPS[step]
+    return {"start": _json(start), "step": step, "counts": counts}
+
+
 # ---------------------------------------------------------------- errors
 
 def errors(cur, since: datetime | None) -> dict:
@@ -122,6 +155,7 @@ def errors(cur, since: datetime | None) -> dict:
             missing = {"time": "time IS NULL", "latitude": "latitude IS NULL",
                        "longitude": "longitude IS NULL", "mag": "mag IS NULL"}
             raw = "SELECT * FROM events_geojson" + (f" WHERE time >= {int(since.timestamp() * 1000)}" if since else "")
+        t_raw = "TRY_CAST(NULLIF(time, '') AS TIMESTAMP)" if src == "csv" else "make_timestamp(time * 1000)"
         any_missing = " OR ".join(missing.values())
         per_field = ", ".join(f"count(*) FILTER (WHERE {cond})" for cond in missing.values())
         counts = cur.execute(f"SELECT count(*) FILTER (WHERE {any_missing}), {per_field} FROM ({raw})").fetchone()
@@ -130,6 +164,7 @@ def errors(cur, since: datetime | None) -> dict:
             "time, latitude, longitude or mag is null/empty.", "fail", counts[0], total,
             breakdown_cols=["field", "rows"], breakdown=[[f, n] for f, n in zip(missing, counts[1:])],
             samples=_samples(cur, f"SELECT id, net, type, status, time, latitude, longitude, mag FROM ({raw}) WHERE {any_missing}"),
+            trace=_trace(cur, f"SELECT {t_raw} AS t FROM ({raw}) WHERE {any_missing}", since),
         ))
 
         # Out-of-range values.
@@ -143,6 +178,7 @@ def errors(cur, since: datetime | None) -> dict:
             "fail", counts[0], total,
             breakdown_cols=["field", "rows"], breakdown=[[f, n] for f, n in zip(conds, counts[1:])],
             samples=_samples(cur, f"SELECT id, net, type, t AS time, lat, lon, depth, mag FROM ({base}) WHERE {any_bad}"),
+            trace=_trace(cur, f"SELECT t FROM ({base}) WHERE {any_bad}", since),
         ))
 
         # Future-dated events and updated < time.
@@ -150,12 +186,14 @@ def errors(cur, since: datetime | None) -> dict:
         checks.append(_check(
             f"future_{src}", f"Event time in the future ({src})", "time is later than now.", "fail", cnt, total,
             samples=_samples(cur, f"SELECT id, net, t AS time, u AS updated FROM ({base}) WHERE t > TIMESTAMP '{now}'"),
+            trace=_trace(cur, f"SELECT u AS t FROM ({base}) WHERE t > TIMESTAMP '{now}'", since),
         ))
         cnt = cur.execute(f"SELECT count(*) FROM ({base}) WHERE u < t").fetchone()[0]
         checks.append(_check(
             f"updated_before_{src}", f"Updated before event time ({src})", "updated is earlier than time.",
             "fail", cnt, total,
             samples=_samples(cur, f"SELECT id, net, t AS time, u AS updated FROM ({base}) WHERE u < t"),
+            trace=_trace(cur, f"SELECT t FROM ({base}) WHERE u < t", since),
         ))
 
     # Unparseable CSV text.
@@ -171,6 +209,7 @@ def errors(cur, since: datetime | None) -> dict:
         "fail", counts[1], counts[0],
         breakdown_cols=["column", "rows"], breakdown=[[c, n] for c, n in zip(conds, counts[2:]) if n],
         samples=_samples(cur, f"SELECT id, {', '.join(chr(34) + c + chr(34) for c in conds)} FROM ({raw}) WHERE {any_bad}"),
+        trace=_trace(cur, f"SELECT TRY_CAST(NULLIF(time, '') AS TIMESTAMP) AS t FROM ({raw}) WHERE {any_bad}", since),
     ))
 
     # Enum values first seen recently, across all history (ignores the window).
@@ -187,6 +226,7 @@ def errors(cur, since: datetime | None) -> dict:
         f"Values of {', '.join(ENUM_COLUMNS)} whose earliest event is within the last {NEW_VALUE_DAYS} days. "
         "Uses all history, not the selected window.",
         "warn", len(rows), None, samples={"columns": cols, "rows": rows[:SAMPLE_ROWS]},
+        trace=_trace(cur, f"SELECT first_seen AS t FROM ({new_sql})", since),
     ))
     return {"checks": checks}
 
@@ -245,11 +285,13 @@ def mismatches(cur, since: datetime | None) -> dict:
     checks.append(_check(
         "only_csv", "In CSV, missing from GeoJSON", "Event id present in events_csv only.", "warn", only_csv, total,
         samples=_samples(cur, f"SELECT c.id, c.net, c.t AS time, c.u AS updated, c.status {joined} AND g.id IS NULL"),
+        trace=_trace(cur, f"SELECT c.t AS t {joined} AND g.id IS NULL", since),
     ))
     checks.append(_check(
         "only_geojson", "In GeoJSON, missing from CSV", "Event id present in events_geojson only.", "warn",
         only_geo, total,
         samples=_samples(cur, f"SELECT g.id, g.net, g.t AS time, g.u AS updated, g.status {joined} AND c.id IS NULL"),
+        trace=_trace(cur, f"SELECT g.t AS t {joined} AND c.id IS NULL", since),
     ))
 
     matched = f"{joined} AND c.id IS NOT NULL AND g.id IS NOT NULL"
@@ -276,6 +318,7 @@ def mismatches(cur, since: datetime | None) -> dict:
         breakdown_cols=["field", "value differs", "text differs"],
         breakdown=[[f, n, t] for f, n, t in zip(SHARED_FIELDS, counts[1:], text_counts)],
         samples=_samples(cur, f"SELECT c.id, {sample_cols} {matched} AND ({any_diff}) ORDER BY c.u DESC"),
+        trace=_trace(cur, f"SELECT coalesce(g.t, c.t) AS t {matched} AND ({any_diff})", since),
     ))
 
     csv_newer, geo_newer = cur.execute(
@@ -288,6 +331,7 @@ def mismatches(cur, since: datetime | None) -> dict:
         breakdown_cols=["newer in", "rows"], breakdown=[["csv", csv_newer], ["geojson", geo_newer]],
         samples=_samples(cur, f"SELECT c.id, c.net, c.u AS csv_updated, g.u AS geojson_updated, "
                               f"c.mag AS csv_mag, g.mag AS geojson_mag {matched} AND c.u <> g.u ORDER BY greatest(c.u, g.u) DESC"),
+        trace=_trace(cur, f"SELECT g.t AS t {matched} AND c.u <> g.u", since),
     ))
     return {"checks": checks}
 
@@ -310,6 +354,7 @@ def uncertainty(cur, since: datetime | None) -> dict:
         breakdown=[[label, n] for label, n in zip(ERROR_FIELDS.values(), counts[1:])],
         samples=_samples(cur, f"SELECT id, net, magType, h_err, d_err, m_err FROM ({base}) "
                               f"WHERE h_err IS NULL OR d_err IS NULL OR m_err IS NULL"),
+        trace=_trace(cur, f"SELECT t FROM ({base}) WHERE h_err IS NULL OR d_err IS NULL OR m_err IS NULL", since),
     ))
 
     conds = {f"gap > {GAP_MAX}°": f"gap > {GAP_MAX}", f"nst < {NST_MIN}": f"nst < {NST_MIN}",
@@ -322,6 +367,7 @@ def uncertainty(cur, since: datetime | None) -> dict:
         "info", counts[0], total, breakdown_cols=["condition", "rows"],
         breakdown=[[k, n] for k, n in zip(conds, counts[1:])],
         samples=_samples(cur, f"SELECT id, net, mag, gap, nst, rms, h_err FROM ({base}) WHERE {any_c} ORDER BY gap DESC NULLS LAST"),
+        trace=_trace(cur, f"SELECT t FROM ({base}) WHERE {any_c}", since),
     ))
 
     depths = ", ".join(str(d) for d in FIXED_DEPTHS)
@@ -335,6 +381,7 @@ def uncertainty(cur, since: datetime | None) -> dict:
         "info", counts[0], total, breakdown_cols=["condition", "rows"],
         breakdown=[[f"depth = {d} km", n] for d, n in zip(FIXED_DEPTHS, counts[1:-1])] + [["depthError = 0", counts[-1]]],
         samples=_samples(cur, f"SELECT id, net, mag, depth, d_err FROM ({base}) WHERE depth IN ({depths}) OR d_err = 0"),
+        trace=_trace(cur, f"SELECT t FROM ({base}) WHERE depth IN ({depths}) OR d_err = 0", since),
     ))
 
     stale = _now() - timedelta(days=STALE_AUTOMATIC_DAYS)
@@ -350,6 +397,7 @@ def uncertainty(cur, since: datetime | None) -> dict:
         breakdown=[["reviewed", reviewed], ["automatic", automatic], ["other", other]],
         samples=_samples(cur, f"SELECT id, net, t AS time, mag, status FROM ({base}) "
                               f"WHERE status = 'automatic' AND t < TIMESTAMP '{stale}' ORDER BY t"),
+        trace=_trace(cur, f"SELECT t FROM ({base}) WHERE status = 'automatic' AND t < TIMESTAMP '{stale}'", since),
     ))
 
     # Histograms on log10 bins; magError uses linear 0.05 bins.
