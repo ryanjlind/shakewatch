@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ShakeWatch</title>
+    <link rel="stylesheet" href="https://cesium.com/downloads/cesiumjs/releases/1.121/Build/Cesium/Widgets/widgets.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body>
+    <div id="cesiumContainer"></div>
+
+    <aside class="panel">
+        <h1>ShakeWatch</h1>
+        <div class="controls">
+            <label>Window
+                <select id="window">
+                    <option value="1d">24 hours</option>
+                    <option value="7d">7 days</option>
+                    <option value="30d" selected>30 days</option>
+                    <option value="365d">1 year</option>
+                    <option value="3650d">10 years</option>
+                </select>
+            </label>
+            <label>Min magnitude
+                <select id="minmag">
+                    <option value="">All</option>
+                    <option value="1">1.0</option>
+                    <option value="2.5" selected>2.5</option>
+                    <option value="4.5">4.5</option>
+                    <option value="6">6.0</option>
+                </select>
+            </label>
+            <label class="check"><input type="checkbox" id="showUncertainty"> Location uncertainty (CSV horizontalError)</label>
+        </div>
+        <div id="status" class="status"></div>
+        <dl id="summary" class="summary"></dl>
+        <div class="legend">
+            <div class="legend-title">Depth</div>
+            <div class="legend-row"><span class="sw" style="background:#ffd23f"></span>0&ndash;35 km</div>
+            <div class="legend-row"><span class="sw" style="background:#ff7f11"></span>35&ndash;70 km</div>
+            <div class="legend-row"><span class="sw" style="background:#e03b5a"></span>70&ndash;300 km</div>
+            <div class="legend-row"><span class="sw" style="background:#7b2cbf"></span>300+ km</div>
+            <div class="legend-row"><span class="sw" style="background:#9aa5b1"></span>Not an earthquake (blast, ice quake, ...)</div>
+            <div class="legend-title">Ring = PAGER alert</div>
+            <div class="legend-row"><span class="ring" style="border-color:#2ecc71"></span>green
+                <span class="ring" style="border-color:#f1c40f"></span>yellow
+                <span class="ring" style="border-color:#e67e22"></span>orange
+                <span class="ring" style="border-color:#e74c3c"></span>red</div>
+        </div>
+        <div id="detail" class="detail hidden"></div>
+    </aside>
+
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.121/Build/Cesium/Cesium.js"></script>
+    <script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>
