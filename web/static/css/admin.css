@@ -1,0 +1,66 @@
+:root {
+    --surface: #191919; --panel: #222; --line: #333; --text: #efefef; --text-2: #9c9c9c;
+    --series-1: #338ced; --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+}
+html, body { margin: 0; background: var(--surface); color: var(--text); font: 13px/1.45 system-ui, sans-serif; }
+a { color: #8ecaff; }
+.top { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 18px; padding: 10px 20px;
+       background: var(--surface); border-bottom: 1px solid var(--line); }
+.top h1 { margin: 0; font-size: 18px; }
+select { background: var(--panel); color: inherit; border: 1px solid #444; border-radius: 4px; padding: 2px 4px; }
+.tally { margin-left: auto; display: flex; gap: 14px; }
+main { padding: 8px 20px 40px; max-width: 1280px; }
+section { margin-top: 22px; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+h2 .sub, h3 .sub { color: var(--text-2); font-weight: normal; font-size: 12px; }
+h3 { font-size: 13px; margin: 18px 0 6px; }
+.loading, .err { color: var(--text-2); padding: 6px 0; }
+.err { color: var(--critical); }
+
+.check { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; background: var(--panel); }
+.check > summary { display: grid; grid-template-columns: 96px 1fr 110px 80px; gap: 12px; align-items: center;
+                   padding: 7px 10px; cursor: pointer; list-style: none; }
+.check > summary::-webkit-details-marker { display: none; }
+.check > summary:hover { background: #2a2a2a; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.pct { color: var(--text-2); }
+.body { padding: 4px 12px 12px; border-top: 1px solid var(--line); }
+.body p { color: var(--text-2); margin: 6px 0 10px; }
+
+.badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.badge::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.badge.pass { color: var(--good); }
+.badge.warn { color: var(--warning); }
+.badge.fail { color: var(--critical); }
+.badge.info { color: var(--text-2); }
+.badge.pass::before { content: "\2713"; background: none; width: auto; height: auto; }
+.badge.fail::before { content: "\2715"; background: none; width: auto; height: auto; }
+.badge.warn::before { content: "!"; background: none; width: auto; height: auto; font-weight: bold; }
+.badge.info::before { content: "i"; background: none; width: auto; height: auto; font-style: italic; }
+
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; margin-bottom: 8px; }
+th, td { padding: 3px 10px 3px 0; text-align: left; white-space: nowrap; }
+th { color: var(--text-2); font-weight: normal; border-bottom: 1px solid var(--line); }
+td.n { text-align: right; }
+.scroll { overflow-x: auto; max-width: 100%; }
+
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+.chart { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.chart h3 { margin: 0 0 4px; }
+svg text { fill: var(--text-2); font-size: 11px; }
+svg .grid { stroke: var(--line); stroke-width: 1; }
+svg .bar { fill: var(--series-1); }
+svg .bar.anomaly { fill: var(--warning); }
+svg .bar:hover, svg .bar:focus { fill: #7fb6f2; outline: none; }
+svg .bar.anomaly:hover, svg .bar.anomaly:focus { fill: #ffd36b; }
+svg .baseline { fill: none; stroke: var(--text-2); stroke-width: 1.5; stroke-dasharray: 3 3; pointer-events: none; }
+.legend { display: flex; gap: 14px; color: var(--text-2); font-size: 12px; margin-top: 4px; }
+.legend .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.legend .key.line { height: 0; border-top: 2px dashed var(--text-2); border-radius: 0; width: 14px; vertical-align: 3px; }
+
+.mc td.cell { text-align: center; min-width: 38px; color: #111; }
+.tooltip { position: fixed; z-index: 5; pointer-events: none; background: #0d0d0d; border: 1px solid #444; border-radius: 4px;
+           padding: 4px 8px; font-variant-numeric: tabular-nums; }
+.tooltip strong { display: block; font-size: 13px; }
+.tooltip span { color: var(--text-2); font-size: 12px; }
+.hidden { display: none; }
