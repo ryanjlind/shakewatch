@@ -1,12 +1,20 @@
 // /admin: every check is a trace on a recorder drum. Deflection = rows flagged in that time bucket,
 // drawn as alternating up/down strokes so a burst of bad data reads like a quake on the paper.
 
-const SECTIONS = [
-    { key: 'errors', label: 'Errors', note: 'invalid or missing values', prefix: 'ERR' },
-    { key: 'mismatches', label: 'CSV \u2194 GeoJSON', note: 'tables joined on event id at query time', prefix: 'XS' },
-    { key: 'uncertainty', label: 'Uncertainty', note: 'events_csv', prefix: 'UNC' },
-    { key: 'other', label: 'Feed', note: 'freshness, volume, reconciliation', prefix: 'FEED' },
+// API sections (one request each); the drum is grouped by ACTIONS instead.
+const SECTIONS = ['errors', 'mismatches', 'uncertainty', 'other'];
+const ACTIONS = [
+    { key: 'investigate', label: 'Investigate', prefix: 'INV', note: 'flagged rows are probably wrong data: open a strip for the rows' },
+    { key: 'pipeline', label: 'Fix pipeline', prefix: 'PIPE', note: 'the loader is behind or the two tables have diverged' },
+    { key: 'tune', label: 'Tune thresholds', prefix: 'TUNE', note: 'counts depend on the threshold shown under each title' },
+    { key: 'review', label: 'Review and accept', prefix: 'REV', note: 'properties of the USGS data, nothing to fix' },
 ];
+// Fixed strip order inside each group, so strips don't reshuffle as sections arrive.
+const ORDER = ['missing_csv', 'missing_geojson', 'range_csv', 'range_geojson', 'unparseable_csv', 'future_csv', 'future_geojson',
+    'updated_before_csv', 'updated_before_geojson', 'only_csv', 'only_geojson', 'field_diff',
+    'freshness', 'revision_skew', 'reconcile',
+    'poor_geometry', 'stale_automatic', 'volume',
+    'new_enum_values', 'fixed_depth', 'no_error'];
 const STAMP = { pass: 'OK', warn: 'WARN', fail: 'FAIL', info: 'INFO' };
 const STEP_MS = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 };
 const STEP_UNIT = { hour: 'per hour', day: 'per day', week: 'per week' };
@@ -151,7 +159,8 @@ function noteFor(check) {
     return [h('span', {}, check.detail)];
 }
 
-function strip(check, section) {
+function strip(check) {
+    const action = ACTIONS.find(a => a.key === check.action);
     const st = status(check);
     const pct = check.total ? `${(100 * check.count / check.total).toFixed(check.count && check.count * 1000 < check.total ? 3 : 1)}%` : '';
     const plot = h('div', { class: 'plot' });
@@ -160,32 +169,46 @@ function strip(check, section) {
     const el = h('div', { class: `strip ${st}`, tabindex: '0', role: 'button', 'data-id': check.id,
             'aria-label': `${check.title}: ${STAMP[st]}, ${check.count} flagged` },
         h('div', { class: 'label' },
-            h('span', { class: 'code' }, code(section.prefix, check.id)),
+            h('span', { class: check.threshold ? 'code threshold' : 'code', title: check.threshold ?? '' },
+                check.threshold ?? code(action.prefix, check.id)),
             h('span', { class: 'title', title: check.title }, check.title)),
         plot,
         h('div', { class: 'tail' },
             h('span', { class: 'count' }, fmt.format(check.count), pct ? h('small', {}, pct) : null),
             h('span', { class: `stamp ${st}` }, STAMP[st])));
     el.check = check;
-    el.section = section;
+    el.action = action;
     el.addEventListener('click', () => openCheck(el));
     el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCheck(el); } });
     return el;
 }
 
 function renderGroups() {
-    const strips = $('strips');
-    strips.replaceChildren(...SECTIONS.map(sec => {
-        const g = h('div', { style: 'display:contents', id: `g-${sec.key}` },
-            h('div', { class: 'group' }, sec.label, h('small', {}, sec.note)),
-            h('div', { class: 'loading' }, 'recording\u2026'));
-        return g;
-    }));
+    $('strips').replaceChildren(...ACTIONS.map(a => h('div', { style: 'display:contents', id: `g-${a.key}` },
+        h('div', { class: 'group' }, a.label, h('span', { class: 'open' }), h('small', {}, a.note)),
+        h('div', { class: 'loading' }, 'recording\u2026'))), h('div', { id: 'loadErrors', style: 'display:contents' }));
 }
 
-function renderSection(sec, data) {
-    const g = $(`g-${sec.key}`);
-    g.replaceChildren(g.firstChild, ...data.checks.map(c => strip(c, sec)));
+function renderGroupCounts() {
+    const done = SECTIONS.every(k => state.data[k] || state.failed?.has(k));
+    for (const a of ACTIONS) {
+        const g = $(`g-${a.key}`);
+        const els = [...g.querySelectorAll('.strip')];
+        const open = els.filter(el => el.check.count > 0).length;
+        g.querySelector('.open').textContent = els.length ? `${open} of ${els.length} flagged` : '';
+        g.querySelector('.open').className = `open ${open && a.key !== 'tune' && a.key !== 'review' ? 'hot' : ''}`;
+        if (done) g.querySelector('.loading')?.remove();
+    }
+}
+
+function renderSection(data) {
+    for (const c of data.checks) {
+        const g = $(`g-${c.action}`);
+        const el = strip(c);
+        const after = [...g.querySelectorAll('.strip')].find(x => ORDER.indexOf(x.check.id) > ORDER.indexOf(c.id));
+        if (after) g.insertBefore(el, after); else g.insertBefore(el, g.querySelector('.loading'));
+    }
+    renderGroupCounts();
     const t = data.checks.find(c => c.trace)?.trace;
     if (t && (!state.axis || state.axis.start !== t.start || state.axis.counts.length !== t.counts.length)) renderAxis(t);
 }
@@ -263,7 +286,8 @@ function openCheck(el) {
         parts.push(h('h2', {}, 'Sample rows'));
         parts.push(h('div', { class: 'samples' }, sampleTable(c.samples)));
     }
-    openSheet(`${code(el.section.prefix, c.id)} \u00b7 ${c.title}`, ...parts);
+    if (c.threshold) parts.splice(2, 0, h('p', {}, `Threshold: ${c.threshold} (constants in web/quality.py).`));
+    openSheet(`${code(el.action.prefix, c.id)} \u00b7 ${c.title}`, ...parts);
 }
 
 $('sheetClose').addEventListener('click', closeSheet);
@@ -416,24 +440,26 @@ new ResizeObserver(() => renderSide()).observe($('side'));
 
 async function loadSection(sec, token) {
     try {
-        const resp = await fetch(`/api/admin/${sec.key}?window=${encodeURIComponent(state.window)}`);
+        const resp = await fetch(`/api/admin/${sec}?window=${encodeURIComponent(state.window)}`);
         if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
         const data = await resp.json();
         if (token !== state.token) return;
-        state.data[sec.key] = data;
-        renderSection(sec, data);
+        state.data[sec] = data;
+        renderSection(data);
         renderTally();
-        if (sec.key === 'uncertainty' || sec.key === 'other') renderSide();
+        if (sec === 'uncertainty' || sec === 'other') renderSide();
     } catch (err) {
         if (token !== state.token) return;
-        const g = $(`g-${sec.key}`);
-        g.replaceChildren(g.firstChild, h('div', { class: 'err' }, `failed: ${err.message}`));
+        state.failed.add(sec);
+        $('loadErrors').append(h('div', { class: 'err' }, `${sec} checks failed: ${err.message}`));
+        renderGroupCounts();
     }
 }
 
 function load() {
     state.token += 1;
     state.data = {};
+    state.failed = new Set();
     state.axis = null;
     closeSheet();
     renderAxis(null);

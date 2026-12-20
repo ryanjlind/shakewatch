@@ -60,6 +60,9 @@ button { font: inherit; color: inherit; }
 .strips { display: flex; flex-direction: column; min-height: 0; }
 .group { font: 700 10px/1 var(--cond); letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-2);
          padding: 7px 0 3px 14px; flex: 0 0 auto; display: flex; gap: 8px; align-items: baseline; }
+.group .open { font: 600 10px var(--mono); letter-spacing: 0; text-transform: none; color: var(--ink-2); }
+.group .open.hot { color: var(--red); }
+.strip .code.threshold { color: var(--amber); overflow: hidden; text-overflow: ellipsis; }
 .group small { font: 400 10px var(--mono); letter-spacing: 0; text-transform: none; color: var(--ink-3); }
 
 .strip { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: var(--label-w) minmax(0, 1fr) var(--tail-w);
@@ -147,6 +150,6 @@ td.n { text-align: right; }
 .err { color: var(--red); padding: 4px 14px; }
 
 @media (max-height: 820px) {
-    .strip .code { display: none; }
+    .strip .code:not(.threshold) { display: none; }
     .group { padding-top: 4px; }
 }
