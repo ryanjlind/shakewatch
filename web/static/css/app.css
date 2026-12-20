@@ -1,0 +1,22 @@
+html, body { margin: 0; height: 100%; background: #000; font: 13px/1.4 system-ui, sans-serif; color: #e6e6e6; }
+#cesiumContainer { position: absolute; inset: 0; }
+.panel { position: absolute; top: 12px; left: 12px; width: 300px; max-height: calc(100% - 24px); overflow-y: auto;
+         background: rgba(18, 22, 28, 0.88); border-radius: 8px; padding: 12px 14px; box-sizing: border-box; }
+h1 { margin: 0 0 10px; font-size: 18px; }
+.controls label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.controls label.check { justify-content: flex-start; gap: 6px; }
+select { background: #222a33; color: inherit; border: 1px solid #3a4552; border-radius: 4px; padding: 2px 4px; }
+.status { min-height: 1.4em; color: #9aa5b1; margin: 4px 0; }
+.summary { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin: 8px 0; }
+.summary dt { color: #9aa5b1; }
+.summary dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.summary a { color: #8ecaff; }
+.legend { border-top: 1px solid #333c47; padding-top: 8px; }
+.legend-title { color: #9aa5b1; margin: 6px 0 2px; }
+.legend-row { display: flex; align-items: center; gap: 6px; }
+.sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.ring { width: 8px; height: 8px; border-radius: 50%; border: 2px solid; display: inline-block; }
+.detail { border-top: 1px solid #333c47; margin-top: 8px; padding-top: 8px; }
+.detail h2 { font-size: 14px; margin: 0 0 6px; }
+.detail a { color: #8ecaff; }
+.hidden { display: none; }
