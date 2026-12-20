@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, abort, jsonify, render_template, request
 
+from web import quality
 from web.db import cursor
 
 bp = Blueprint("main", __name__)
@@ -123,3 +124,23 @@ def event(event_id: str):
     if row is None:
         abort(404)
     return jsonify(dict(zip([d[0] for d in cur.description], row)))
+
+
+ADMIN_WINDOWS = {**WINDOWS, "all": None}
+
+
+@bp.get("/admin")
+def admin():
+    return render_template("admin.html")
+
+
+@bp.get("/api/admin/<section>")
+def admin_section(section: str):
+    if section not in quality.SECTIONS:
+        abort(404)
+    window = request.args.get("window", "30d")
+    if window not in ADMIN_WINDOWS:
+        abort(400, f"window must be one of {sorted(ADMIN_WINDOWS)}")
+    days = ADMIN_WINDOWS[window]
+    since = None if days is None else (datetime.now(timezone.utc) - timedelta(days=days)).replace(tzinfo=None)
+    return jsonify(quality.SECTIONS[section](cursor(), since))
