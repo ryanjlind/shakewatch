@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 import duckdb
 import requests
+from dotenv import load_dotenv
 
 BASE_URL = "https://earthquake.usgs.gov/fdsnws/event/1"
 MAX_PER_REQUEST = 20000  # USGS rejects searches matching more than this
@@ -230,6 +231,7 @@ def daily(con, tmpdir: str) -> None:
 
 
 def main() -> int:
+    load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=["backfill", "daily"])
     parser.add_argument("--years", type=int, default=10)
