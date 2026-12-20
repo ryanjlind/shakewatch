@@ -95,9 +95,34 @@ def _samples(cur, sql: str) -> dict:
     return {"columns": cols, "rows": rows}
 
 
+# What to do when a check flags rows. The action decides the status a non-zero count gets.
+ACTIONS = {
+    "investigate": ("fail", ["missing", "range", "unparseable", "future", "updated_before",
+                             "only_csv", "only_geojson", "field_diff"]),
+    "pipeline": ("warn", ["freshness", "revision_skew", "reconcile"]),
+    "tune": ("info", ["poor_geometry", "stale_automatic", "volume"]),
+    "review": ("info", ["new_enum_values", "fixed_depth", "no_error"]),
+}
+ACTION_OF = {base: action for action, (_, bases) in ACTIONS.items() for base in bases}
+
+
+def _thresholds() -> dict:
+    return {
+        "range": ", ".join(f"{f} {lo}..{hi}" for f, (lo, hi) in RANGES.items()),
+        "field_diff": f"numeric tolerance {FLOAT_TOLERANCE}",
+        "poor_geometry": f"gap > {GAP_MAX}\u00b0 \u00b7 nst < {NST_MIN} \u00b7 rms > {RMS_MAX} s",
+        "stale_automatic": f"automatic > {STALE_AUTOMATIC_DAYS} days",
+        "volume": f"> {VOLUME_SIGMA}\u03c3 from {VOLUME_BASELINE_DAYS}-day mean",
+        "new_enum_values": f"first seen < {NEW_VALUE_DAYS} days ago",
+        "fixed_depth": "depth in " + ", ".join(map(str, FIXED_DEPTHS)) + " km or depthError 0",
+    }
+
+
 def _check(id_, title, detail, severity, count, total, **extra) -> dict:
-    return {"id": id_, "title": title, "detail": detail, "severity": severity,
-            "count": int(count or 0), "total": int(total or 0), **extra}
+    base = id_.removesuffix("_csv").removesuffix("_geojson") if id_ not in ("only_csv", "only_geojson") else id_
+    action = ACTION_OF[base]
+    return {"id": id_, "title": title, "detail": detail, "action": action, "severity": ACTIONS[action][0],
+            "threshold": _thresholds().get(base), "count": int(count or 0), "total": int(total or 0), **extra}
 
 
 def _now() -> datetime:
