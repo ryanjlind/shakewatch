@@ -1,20 +1,28 @@
-const SECTIONS = ['errors', 'mismatches', 'uncertainty', 'other'];
-const STATUS_LABEL = { pass: 'Pass', warn: 'Warning', fail: 'Fail', info: 'Info' };
-const fmt = new Intl.NumberFormat();
-const windowSel = document.getElementById('window');
-const tooltip = document.getElementById('tooltip');
-const tally = { pass: 0, warn: 0, fail: 0, info: 0 };
-let loadToken = 0;
+// /admin: every check is a trace on a recorder drum. Deflection = rows flagged in that time bucket,
+// drawn as alternating up/down strokes so a burst of bad data reads like a quake on the paper.
 
-// DOM helper: children that are strings become text nodes, so API values never reach innerHTML.
+const SECTIONS = [
+    { key: 'errors', label: 'Errors', note: 'invalid or missing values', prefix: 'ERR' },
+    { key: 'mismatches', label: 'CSV \u2194 GeoJSON', note: 'tables joined on event id at query time', prefix: 'XS' },
+    { key: 'uncertainty', label: 'Uncertainty', note: 'events_csv', prefix: 'UNC' },
+    { key: 'other', label: 'Feed', note: 'freshness, volume, reconciliation', prefix: 'FEED' },
+];
+const STAMP = { pass: 'OK', warn: 'WARN', fail: 'FAIL', info: 'INFO' };
+const STEP_MS = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 };
+const STEP_UNIT = { hour: 'per hour', day: 'per day', week: 'per week' };
+const fmt = new Intl.NumberFormat();
+const $ = id => document.getElementById(id);
+
+const state = { window: '30d', token: 0, data: {}, axis: null, open: null };
+
+// ---------------------------------------------------------------- DOM helpers (API text only ever via textContent)
+
 function h(tag, attrs = {}, ...children) {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
         if (k === 'class') el.className = v; else el.setAttribute(k, v);
     }
-    for (const c of children.flat()) {
-        if (c != null) el.append(c instanceof Node ? c : String(c));
-    }
+    for (const c of children.flat()) if (c != null) el.append(c instanceof Node ? c : String(c));
     return el;
 }
 
@@ -33,66 +41,248 @@ function cellText(v) {
 }
 
 function table(columns, rows) {
-    return h('div', { class: 'scroll' }, h('table', {},
-        h('thead', {}, h('tr', {}, columns.map(c => h('th', {}, c)))),
-        h('tbody', {}, rows.map(r => h('tr', {}, r.map(v => h('td', { class: typeof v === 'number' ? 'n' : '' }, cellText(v))))))));
+    return h('table', {},
+        h('thead', {}, h('tr', {}, columns.map(c => h('th', { title: c }, c)))),
+        h('tbody', {}, rows.map(r => h('tr', {}, r.map(v => h('td', { class: typeof v === 'number' ? 'n' : '', title: cellText(v) }, cellText(v)))))));
 }
 
-function status(check) {
-    return check.count > 0 ? check.severity : 'pass';
+// Wide samples read better as records: one column per event, one row per field.
+function sampleTable({ columns, rows }) {
+    if (columns.length <= 6) return table(columns, rows);
+    const shown = rows.slice(0, 4);
+    return table(['field', ...shown.map(r => cellText(r[0]))], columns.slice(1).map((c, j) => [c, ...shown.map(r => r[j + 1])]));
 }
 
-function renderCheck(check) {
-    const st = status(check);
-    tally[st] += 1;
-    const pct = check.total ? `${(100 * check.count / check.total).toFixed(check.count && check.count < check.total / 1000 ? 3 : 1)}%` : '';
-    const body = h('div', { class: 'body' }, h('p', {}, check.detail));
-    if (check.total) body.append(h('p', {}, `${fmt.format(check.count)} of ${fmt.format(check.total)} rows.`));
-    if (check.breakdown?.length) body.append(table(check.breakdown_cols, check.breakdown));
-    if (check.samples?.rows.length) {
-        body.append(h('h3', {}, 'Sample rows ', h('span', { class: 'sub' }, `(up to ${check.samples.rows.length})`)));
-        body.append(table(check.samples.columns, check.samples.rows));
-    }
-    return h('details', { class: 'check', id: `check-${check.id}` },
-        h('summary', {},
-            h('span', { class: `badge ${st}` }, STATUS_LABEL[st]),
-            h('span', {}, check.title),
-            h('span', { class: 'num' }, fmt.format(check.count)),
-            h('span', { class: 'num pct' }, pct)),
-        body);
-}
+// ---------------------------------------------------------------- tooltip
 
-function renderTally() {
-    const el = document.getElementById('tally');
-    el.replaceChildren(...['fail', 'warn', 'info', 'pass'].map(k =>
-        h('span', { class: `badge ${k}` }, `${tally[k]} ${STATUS_LABEL[k]}`)));
+const tip = $('tip');
+function showTip(x, y, value, label) {
+    tip.replaceChildren(h('strong', {}, value), h('span', {}, label));
+    tip.classList.remove('hidden');
+    const w = tip.offsetWidth, ht = tip.offsetHeight;
+    tip.style.left = `${Math.max(4, Math.min(x + 14, window.innerWidth - w - 8))}px`;
+    tip.style.top = `${y - ht - 12 < 4 ? y + 16 : y - ht - 12}px`;
 }
-
-// ---- tooltip
-
-function showTip(evt, value, label) {
-    tooltip.replaceChildren(h('strong', {}, value), h('span', {}, label));
-    tooltip.classList.remove('hidden');
-    const r = evt.target.getBoundingClientRect?.();
-    const x = evt.clientX ?? (r.left + r.width / 2);
-    const y = evt.clientY ?? r.top;
-    tooltip.style.left = `${Math.min(x + 12, window.innerWidth - tooltip.offsetWidth - 8)}px`;
-    tooltip.style.top = `${y - tooltip.offsetHeight - 10}px`;
-}
-const hideTip = () => tooltip.classList.add('hidden');
+const hideTip = () => tip.classList.add('hidden');
 
 function hoverable(el, value, label) {
     el.setAttribute('tabindex', '0');
-    el.addEventListener('pointermove', e => showTip(e, value, label));
-    el.addEventListener('focus', e => showTip(e, value, label));
+    el.addEventListener('pointermove', e => showTip(e.clientX, e.clientY, value, label));
+    el.addEventListener('focus', () => { const r = el.getBoundingClientRect(); showTip(r.left + r.width / 2, r.top, value, label); });
     el.addEventListener('pointerleave', hideTip);
     el.addEventListener('blur', hideTip);
     return el;
 }
 
-// ---- charts
+// ---------------------------------------------------------------- time
 
-let W = 520, H = 180; const M = { l: 48, r: 8, t: 8, b: 34 };
+function bucketTime(start, step, i) {
+    return new Date(Date.parse(start) + i * STEP_MS[step]);
+}
+
+function fmtBucket(d, step) {
+    const iso = d.toISOString();
+    if (step === 'hour') return `${iso.slice(5, 10)} ${iso.slice(11, 13)}:00Z`;
+    if (step === 'day') return iso.slice(0, 10);
+    return `wk of ${iso.slice(0, 10)}`;
+}
+
+function fmtTick(d, step) {
+    const iso = d.toISOString();
+    if (step === 'hour') return `${iso.slice(5, 10)} ${iso.slice(11, 13)}h`;
+    if (step === 'day') return iso.slice(5, 10);
+    return iso.slice(0, 7);
+}
+
+function renderAxis(trace) {
+    const axis = $('axis');
+    axis.replaceChildren();
+    if (!trace) return;
+    state.axis = trace;
+    const n = trace.counts.length;
+    for (let k = 0; k <= 6; k += 1) {
+        const i = Math.min(n - 1, Math.round(k * n / 6));
+        axis.append(h('span', { style: `left:${(100 * k) / 6}%` }, fmtTick(bucketTime(trace.start, trace.step, i), trace.step)));
+    }
+    axis.append(h('span', { class: 'unit' }, `UTC \u00b7 ${STEP_UNIT[trace.step]}`));
+}
+
+// ---------------------------------------------------------------- strips
+
+function status(c) {
+    return c.count > 0 ? c.severity : 'pass';
+}
+
+function code(prefix, id) {
+    return `${prefix}.${id.toUpperCase().replace(/_/g, '.')}`;
+}
+
+function traceSvg(trace) {
+    const counts = trace.counts, n = counts.length;
+    const max = Math.max(1, ...counts);
+    const pts = [];
+    counts.forEach((c, i) => {
+        if (!c) { pts.push(`${i + 0.5},50`); return; }
+        // sqrt keeps one stray row visible next to a burst of thousands; min deflection so 1 is never invisible
+        const a = 8 + 40 * Math.sqrt(c / max);
+        pts.push(`${i + 0.25},${50 - a}`, `${i + 0.75},${50 + a}`);
+    });
+    const svg = s('svg', { class: 'trace', viewBox: `0 0 ${n} 100`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+    svg.append(s('line', { class: 'mid', x1: 0, x2: n, y1: 50, y2: 50 }));
+    svg.append(s('polyline', { class: 'ink', points: pts.join(' ') }));
+    return svg;
+}
+
+function noteFor(check) {
+    const b = check.breakdown || [];
+    if (check.id === 'freshness') {
+        return b.map(([t, maxU, age, pending]) => h('span', {}, `${t} `, h('b', {}, `${age ?? '\u2014'} h`), ' old \u00b7 ',
+            h('b', {}, pending == null ? '?' : fmt.format(pending)), ' pending'));
+    }
+    if (check.id === 'reconcile') {
+        return [...b.map(([t, n]) => h('span', {}, `${t} `, h('b', {}, fmt.format(n)))),
+            h('span', {}, 'USGS ', h('b', {}, b[0]?.[2] == null ? 'unreachable' : fmt.format(b[0][2])))];
+    }
+    if (check.id === 'volume') {
+        const days = check.samples?.rows.map(r => r[0].slice(5)) ?? [];
+        return [h('span', {}, days.length ? `anomalous days: ${days.slice(-8).join('  ')}` : 'no anomalous days'),
+            h('span', {}, '\u2192 chart at right')];
+    }
+    return [h('span', {}, check.detail)];
+}
+
+function strip(check, section) {
+    const st = status(check);
+    const pct = check.total ? `${(100 * check.count / check.total).toFixed(check.count && check.count * 1000 < check.total ? 3 : 1)}%` : '';
+    const plot = h('div', { class: 'plot' });
+    if (check.trace?.counts.length) plot.append(traceSvg(check.trace));
+    else plot.append(h('div', { class: 'note' }, noteFor(check)));
+    const el = h('div', { class: `strip ${st}`, tabindex: '0', role: 'button', 'data-id': check.id,
+            'aria-label': `${check.title}: ${STAMP[st]}, ${check.count} flagged` },
+        h('div', { class: 'label' },
+            h('span', { class: 'code' }, code(section.prefix, check.id)),
+            h('span', { class: 'title', title: check.title }, check.title)),
+        plot,
+        h('div', { class: 'tail' },
+            h('span', { class: 'count' }, fmt.format(check.count), pct ? h('small', {}, pct) : null),
+            h('span', { class: `stamp ${st}` }, STAMP[st])));
+    el.check = check;
+    el.section = section;
+    el.addEventListener('click', () => openCheck(el));
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCheck(el); } });
+    return el;
+}
+
+function renderGroups() {
+    const strips = $('strips');
+    strips.replaceChildren(...SECTIONS.map(sec => {
+        const g = h('div', { style: 'display:contents', id: `g-${sec.key}` },
+            h('div', { class: 'group' }, sec.label, h('small', {}, sec.note)),
+            h('div', { class: 'loading' }, 'recording\u2026'));
+        return g;
+    }));
+}
+
+function renderSection(sec, data) {
+    const g = $(`g-${sec.key}`);
+    g.replaceChildren(g.firstChild, ...data.checks.map(c => strip(c, sec)));
+    const t = data.checks.find(c => c.trace)?.trace;
+    if (t && (!state.axis || state.axis.start !== t.start || state.axis.counts.length !== t.counts.length)) renderAxis(t);
+}
+
+function renderTally() {
+    const t = { fail: 0, warn: 0, info: 0, pass: 0 };
+    document.querySelectorAll('.strip').forEach(el => { t[status(el.check)] += 1; });
+    $('tally').replaceChildren(...Object.entries(t).map(([k, n]) => h('span', { class: k }, `${n} ${STAMP[k]}`)));
+}
+
+// crosshair across the whole drum, snapped to the bucket under the pointer
+const drum = $('drum'), cursor = $('cursor');
+drum.addEventListener('pointermove', e => {
+    const plot = e.target.closest?.('.strip')?.querySelector('.plot') ?? drum.querySelector('.strip .plot');
+    const trace = e.target.closest?.('.strip')?.check?.trace;
+    if (!plot || !state.axis) return;
+    const r = plot.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right) { cursor.classList.add('hidden'); hideTip(); return; }
+    const n = state.axis.counts.length;
+    const i = Math.min(n - 1, Math.floor(((e.clientX - r.left) / r.width) * n));
+    const dr = drum.getBoundingClientRect();
+    cursor.style.left = `${r.left - dr.left + ((i + 0.5) / n) * r.width}px`;
+    cursor.classList.remove('hidden');
+    const when = fmtBucket(bucketTime(state.axis.start, state.axis.step, i), state.axis.step);
+    if (trace?.counts.length) showTip(e.clientX, e.clientY, `${fmt.format(trace.counts[i])} flagged`, `${when} \u00b7 ${e.target.closest('.strip').check.title}`);
+    else showTip(e.clientX, e.clientY, when, '');
+});
+drum.addEventListener('pointerleave', () => { cursor.classList.add('hidden'); hideTip(); });
+
+// ---------------------------------------------------------------- log sheet
+
+const sheet = $('sheet');
+
+function fitRows(container) {
+    // Drop sample rows that would overflow, so the page never scrolls; say how many were left out.
+    const tbody = container.querySelector('tbody');
+    if (!tbody) return;
+    let dropped = 0;
+    while (tbody.rows.length > 1 && container.scrollHeight > container.clientHeight) {
+        tbody.deleteRow(-1);
+        dropped += 1;
+    }
+    if (dropped) container.append(h('div', { class: 'more' }, `+${dropped} more not shown`));
+}
+
+function openSheet(title, ...content) {
+    $('sheetTitle').textContent = title;
+    const body = $('sheetBody');
+    body.replaceChildren(...content);
+    sheet.classList.remove('hidden');
+    body.querySelectorAll('.samples').forEach(fitRows);
+}
+
+function closeSheet() {
+    sheet.classList.add('hidden');
+    document.querySelectorAll('.strip.open').forEach(el => el.classList.remove('open'));
+    state.open = null;
+}
+
+function openCheck(el) {
+    const c = el.check;
+    document.querySelectorAll('.strip.open').forEach(x => x.classList.remove('open'));
+    el.classList.add('open');
+    state.open = c.id;
+    const parts = [
+        h('div', { class: 'big' }, fmt.format(c.count), c.total ? h('small', {}, ` of ${fmt.format(c.total)} rows`) : null),
+        h('p', {}, c.detail),
+    ];
+    if (c.trace?.counts.length) {
+        const peak = c.trace.counts.reduce((best, v, i) => (v > best[0] ? [v, i] : best), [0, 0]);
+        if (peak[0]) parts.push(h('p', {}, `Peak ${fmt.format(peak[0])} ${STEP_UNIT[c.trace.step]} at ${fmtBucket(bucketTime(c.trace.start, c.trace.step, peak[1]), c.trace.step)}.`));
+    }
+    if (c.breakdown?.length) parts.push(table(c.breakdown_cols, c.breakdown));
+    if (c.samples?.rows.length) {
+        parts.push(h('h2', {}, 'Sample rows'));
+        parts.push(h('div', { class: 'samples' }, sampleTable(c.samples)));
+    }
+    openSheet(`${code(el.section.prefix, c.id)} \u00b7 ${c.title}`, ...parts);
+}
+
+$('sheetClose').addEventListener('click', closeSheet);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+document.querySelectorAll('[data-breakdown]').forEach(btn => btn.addEventListener('click', () => {
+    const b = state.data.uncertainty?.breakdowns?.[btn.dataset.breakdown];
+    if (!b) return;
+    closeSheet();
+    openSheet(`Uncertainty by ${btn.dataset.breakdown}`, h('p', {}, 'events_csv; error fields in km except magErr.'),
+        h('div', { class: 'samples' }, table(b.columns, b.rows)));
+}));
+
+// ---------------------------------------------------------------- side charts (drawn in pixels, redrawn on resize)
+
+function size(el) {
+    const r = el.getBoundingClientRect();
+    return [Math.max(10, r.width), Math.max(10, r.height)];
+}
 
 function niceMax(v) {
     if (v <= 0) return 1;
@@ -100,139 +290,173 @@ function niceMax(v) {
     return [1, 2, 2.5, 5, 10].map(m => m * p).find(m => m >= v);
 }
 
-function axisY(svg, max) {
-    const ih = H - M.t - M.b;
-    for (let i = 0; i <= 4; i += 1) {
-        const v = max * i / 4, y = M.t + ih - ih * i / 4;
-        svg.append(s('line', { class: 'grid', x1: M.l, x2: W - M.r, y1: y, y2: y }));
-        svg.append(s('text', { x: M.l - 6, y: y + 4, 'text-anchor': 'end' }, fmt.format(v)));
-    }
-}
-
-function barChart(bars, { labelEvery = 1, baseline = null, width = 520, height = 180 } = {}) {
-    W = width; H = height;
-    // bars: [{label, value, tip, anomaly}]
-    const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img' });
-    const max = niceMax(Math.max(...bars.map(b => b.value), ...(baseline ?? []).filter(v => v != null)));
-    axisY(svg, max);
-    const iw = W - M.l - M.r, ih = H - M.t - M.b, step = iw / bars.length;
-    const gap = bars.length > 60 ? 0.5 : 2;
-    const bw = Math.max(1, step - gap);
-    const y = v => M.t + ih - ih * v / max;
-    bars.forEach((b, i) => {
-        const x = M.l + i * step + gap / 2;
-        const top = y(b.value), height = Math.max(0, M.t + ih - top);
-        const r = Math.min(4, bw / 2, height);
-        // Rounded data-end, square at the baseline.
-        const d = `M${x},${M.t + ih} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${M.t + ih} Z`;
-        svg.append(hoverable(s('path', { d, class: `bar${b.anomaly ? ' anomaly' : ''}` }), b.tipValue ?? fmt.format(b.value), b.tip));
-        if (i % labelEvery === 0) {
-            svg.append(s('text', { x: x + bw / 2, y: H - M.b + 14, 'text-anchor': 'middle' }, b.label));
-        }
-    });
-    if (baseline) {
-        const pts = baseline.map((v, i) => v == null ? null : `${M.l + i * step + step / 2},${y(v)}`).filter(Boolean);
-        svg.append(s('polyline', { class: 'baseline', points: pts.join(' ') }));
-    }
-    return svg;
-}
-
-function fmtEdge(v) {
+function edge(v) {
     return v >= 10 ? String(Math.round(v)) : String(+v.toPrecision(2));
 }
 
-function renderHistograms(el, histograms) {
-    el.replaceChildren(h('h3', {}, 'Uncertainty distributions'), h('div', { class: 'charts' },
-        Object.values(histograms).map(hist => {
-            const bars = hist.bins.map(([lo, hi, n]) => {
-                const range = hi == null ? `> ${fmtEdge(lo - 0.05)}` : (lo === hi ? `= ${lo}` : `${fmtEdge(lo)}\u2013${fmtEdge(hi)}`);
-                return { label: hi == null ? `>${fmtEdge(lo - 0.05)}` : fmtEdge(lo), value: n, tip: `${hist.label} ${range}` };
-            });
-            const every = Math.ceil(bars.length / 8);
-            return h('div', { class: 'chart' },
-                h('h3', {}, hist.label, ' ', h('span', { class: 'sub' }, hist.log ? 'events per bin, log-spaced bins' : 'events per 0.05 bin')),
-                bars.length ? barChart(bars, { labelEvery: every }) : h('div', { class: 'loading' }, 'No values'));
-        })));
+function drawHist(box, hist) {
+    const [W, H] = size(box);
+    const M = { l: 4, r: 4, t: 4, b: 14 };
+    const svg = s('svg', { viewBox: `0 0 ${W} ${H}` });
+    const bins = hist.bins;
+    if (!bins.length) { box.replaceChildren(svg); return; }
+    const max = Math.max(...bins.map(b => b[2]));
+    const iw = W - M.l - M.r, ih = H - M.t - M.b, bw = iw / bins.length;
+    const y = v => M.t + ih - (ih * v) / max;
+    let d = `M${M.l},${M.t + ih}`;
+    bins.forEach((b, i) => { d += ` V${y(b[2])} H${M.l + (i + 1) * bw}`; });
+    d += ` V${M.t + ih} Z`;
+    svg.append(s('path', { class: 'stair', d }));
+    svg.append(s('line', { class: 'axisline', x1: M.l, x2: W - M.r, y1: M.t + ih, y2: M.t + ih }));
+    bins.forEach(([lo, hi, n], i) => {
+        const range = hi == null ? `> ${edge(lo - 0.05)}` : lo === hi ? `= ${lo}` : `${edge(lo)}\u2013${edge(hi)}`;
+        svg.append(hoverable(s('rect', { class: 'hit', x: M.l + i * bw, y: M.t, width: bw, height: ih }), fmt.format(n), `${hist.label} ${range}`));
+    });
+    const first = bins[0], last = bins[bins.length - 1];
+    svg.append(s('text', { x: M.l, y: H - 2 }, edge(first[0])));
+    svg.append(s('text', { x: W - M.r, y: H - 2, 'text-anchor': 'end' }, last[1] == null ? `>${edge(last[0] - 0.05)}` : edge(last[1])));
+    box.replaceChildren(svg);
 }
 
-function renderBreakdowns(el, breakdowns) {
-    el.replaceChildren(
-        h('h3', {}, 'By network'), table(breakdowns.net.columns, breakdowns.net.rows),
-        h('h3', {}, 'By magnitude type'), table(breakdowns.magType.columns, breakdowns.magType.rows));
+function renderHists() {
+    const hists = state.data.uncertainty?.histograms;
+    const row = $('histRow');
+    if (!hists) return;
+    if (row.children.length !== Object.keys(hists).length) {
+        row.replaceChildren(...Object.values(hists).map(hh => h('div', { class: 'hist' },
+            h('span', { class: 'cap' }, hh.label, hh.log ? ' \u00b7 log bins' : ''), h('div', { class: 'plotbox' }))));
+    }
+    Object.values(hists).forEach((hh, i) => drawHist(row.children[i].querySelector('.plotbox'), hh));
 }
 
-function renderVolume(el, volume) {
-    const rows = volume.rows;
-    const bars = rows.map(([day, n, mean, sd, anomaly]) => ({
-        label: day.slice(5), value: n, anomaly,
-        tip: `${day}${mean == null ? '' : ` \u00b7 baseline ${mean} \u00b1 ${sd}`}${anomaly ? ' \u00b7 anomaly' : ''}`,
-    }));
-    el.replaceChildren(h('div', { class: 'chart' },
-        h('h3', {}, 'Events per UTC day ', h('span', { class: 'sub' }, 'events_geojson')),
-        barChart(bars, { labelEvery: Math.ceil(bars.length / 10), baseline: rows.map(r => r[2]), width: 1200, height: 220 }),
-        h('div', { class: 'legend' },
-            h('span', {}, h('span', { class: 'key', style: 'background: var(--series-1)' }), 'Within baseline'),
-            h('span', {}, h('span', { class: 'key', style: 'background: var(--warning)' }), 'Anomaly'),
-            h('span', {}, h('span', { class: 'key line' }), 'Trailing mean'))));
+function renderVolume() {
+    const vol = state.data.other?.volume;
+    const box = $('volume');
+    if (!vol) return;
+    const rows = vol.rows;
+    const [W, H] = size(box);
+    const M = { l: 40, r: 6, t: 6, b: 16 };
+    const svg = s('svg', { viewBox: `0 0 ${W} ${H}` });
+    const max = niceMax(Math.max(1, ...rows.map(r => Math.max(r[1], r[2] ?? 0))));
+    const iw = W - M.l - M.r, ih = H - M.t - M.b, step = iw / rows.length;
+    const x = i => M.l + i * step;
+    const y = v => M.t + ih - (ih * v) / max;
+    for (let k = 0; k <= 3; k += 1) {
+        const v = (max * k) / 3;
+        svg.append(s('line', { class: k ? 'gridline' : 'axisline', x1: M.l, x2: W - M.r, y1: y(v), y2: y(v) }));
+        svg.append(s('text', { x: M.l - 4, y: y(v) + 3, 'text-anchor': 'end' }, fmt.format(Math.round(v))));
+    }
+    const d = rows.map((r, i) => `${i ? 'L' : 'M'}${x(i)},${y(r[1])} L${x(i + 1)},${y(r[1])}`).join(' ');
+    svg.append(s('path', { class: 'series', d }));
+    const mean = rows.map((r, i) => (r[2] == null ? null : `${x(i + 0.5)},${y(r[2])}`)).filter(Boolean);
+    svg.append(s('polyline', { class: 'mean', points: mean.join(' ') }));
+    rows.forEach((r, i) => {
+        if (r[4]) svg.append(s('circle', { class: 'anom', cx: x(i + 0.5), cy: y(r[1]), r: 3.5 }));
+    });
+    const every = Math.ceil(rows.length / 6);
+    rows.forEach((r, i) => {
+        if (i % every === 0) svg.append(s('text', { x: x(i + 0.5), y: H - 3, 'text-anchor': 'middle' }, r[0].slice(5)));
+        const label = `${r[0]}${r[2] == null ? '' : ` \u00b7 baseline ${r[2]} \u00b1 ${r[3]}`}${r[4] ? ' \u00b7 ANOMALY' : ''}`;
+        svg.append(hoverable(s('rect', { class: 'hit', x: x(i), y: M.t, width: Math.max(1, step), height: ih }), `${fmt.format(r[1])} events`, label));
+    });
+    box.replaceChildren(svg);
 }
 
-// Sequential blue: low Mc (complete to small magnitudes) light, high Mc dark.
-const RAMP = ['#d6e8fc', '#a9cdf6', '#7ab0ef', '#4f92e6', '#2c74d2', '#1d5aab', '#123f7c'];
-
-function renderMc(el, mc) {
+function renderMc() {
+    const mc = state.data.other?.mc;
+    const box = $('mc');
+    if (!mc) return;
+    if (!mc.rows.length) { box.replaceChildren(h('div', { class: 'loading' }, `no network-month with \u2265 ${mc.min_events} earthquakes`)); return; }
     const months = [...new Set(mc.rows.map(r => r[1]))].sort();
     const nets = [...new Set(mc.rows.map(r => r[0]))].sort();
-    const byKey = new Map(mc.rows.map(([net, month, v, n]) => [`${net}|${month}`, [v, n]]));
     const vals = mc.rows.map(r => r[2]);
     const lo = Math.min(...vals), hi = Math.max(...vals);
-    const color = v => RAMP[Math.round((RAMP.length - 1) * (hi === lo ? 0 : (v - lo) / (hi - lo)))];
-    const tbl = h('table', { class: 'mc' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'net'), months.map(m => h('th', {}, m)))),
-        h('tbody', {}, nets.map(net => h('tr', {}, h('td', {}, net), months.map(m => {
-            const cell = byKey.get(`${net}|${m}`);
-            if (!cell) return h('td', { class: 'cell' });
-            const [v, n] = cell;
-            const idx = RAMP.indexOf(color(v));
-            const td = h('td', { class: 'cell', style: `background:${color(v)};color:${idx >= 4 ? '#fff' : '#111'}` }, v.toFixed(1));
-            return hoverable(td, `Mc ${v.toFixed(1)}`, `${net} ${m} \u00b7 ${fmt.format(n)} earthquakes`);
-        })))));
-    el.replaceChildren(
-        h('h3', {}, 'Magnitude of completeness by network and month ',
-            h('span', { class: 'sub' }, `maximum curvature, earthquakes only, cells with \u2265 ${mc.min_events} events; darker = less complete`)),
-        mc.rows.length ? h('div', { class: 'scroll' }, tbl) : h('div', { class: 'loading' }, 'Not enough events in this window'));
+    const [W, H] = size(box);
+    const M = { l: 28, r: 46, t: 2, b: 16 };
+    const cw = (W - M.l - M.r) / months.length, ch = (H - M.t - M.b) / nets.length;
+    const svg = s('svg', { viewBox: `0 0 ${W} ${H}` });
+    const ink = v => 0.08 + 0.82 * (hi === lo ? 0.5 : (v - lo) / (hi - lo));
+    nets.forEach((n, j) => svg.append(s('text', { x: M.l - 4, y: M.t + (j + 0.5) * ch + 3, 'text-anchor': 'end' }, n)));
+    const gap = cw > 6 ? 1 : 0;
+    mc.rows.forEach(([net, month, v, n]) => {
+        const i = months.indexOf(month), j = nets.indexOf(net);
+        svg.append(hoverable(s('rect', { class: 'cell', x: M.l + i * cw, y: M.t + j * ch, width: Math.max(0.5, cw - gap), height: Math.max(0.5, ch - 1),
+            fill: '#1d1b18', 'fill-opacity': ink(v) }), `Mc ${v.toFixed(1)}`, `${net} \u00b7 ${month} \u00b7 ${fmt.format(n)} earthquakes`));
+    });
+    const every = Math.ceil(months.length / 6);
+    months.forEach((m, i) => { if (i % every === 0) svg.append(s('text', { x: M.l + i * cw, y: H - 3 }, m)); });
+    // legend: ink density scale
+    const lx = W - M.r + 10, lh = H - M.t - M.b;
+    for (let k = 0; k < 5; k += 1) {
+        svg.append(s('rect', { x: lx, y: M.t + (lh * k) / 5, width: 10, height: lh / 5 - 1, fill: '#1d1b18', 'fill-opacity': ink(hi - ((hi - lo) * k) / 4) }));
+    }
+    svg.append(s('text', { x: lx + 14, y: M.t + 9 }, hi.toFixed(1)));
+    svg.append(s('text', { x: lx + 14, y: M.t + lh }, lo.toFixed(1)));
+    box.replaceChildren(svg);
 }
 
-// ---- load
+function renderSide() {
+    renderHists();
+    renderVolume();
+    renderMc();
+}
 
-async function loadSection(name, token) {
-    const section = document.getElementById(name);
-    const checksEl = section.querySelector('.checks');
-    checksEl.replaceChildren(h('div', { class: 'loading' }, 'Running checks\u2026'));
+new ResizeObserver(() => renderSide()).observe($('side'));
+
+// shared hatch pattern for histogram fills
+{
+    const defs = s('svg', { width: 0, height: 0, style: 'position:absolute', 'aria-hidden': 'true' });
+    const p = s('pattern', { id: 'hatch', width: 4, height: 4, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' });
+    p.append(s('line', { x1: 0, y1: 0, x2: 0, y2: 4, stroke: '#1d1b18', 'stroke-width': 1, 'stroke-opacity': 0.35 }));
+    defs.append(p);
+    document.body.append(defs);
+}
+
+// ---------------------------------------------------------------- load
+
+async function loadSection(sec, token) {
     try {
-        const resp = await fetch(`/api/admin/${name}?window=${encodeURIComponent(windowSel.value)}`);
+        const resp = await fetch(`/api/admin/${sec.key}?window=${encodeURIComponent(state.window)}`);
         if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
         const data = await resp.json();
-        if (token !== loadToken) return;
-        checksEl.replaceChildren(...data.checks.map(renderCheck));
-        if (data.histograms) renderHistograms(section.querySelector('.histograms'), data.histograms);
-        if (data.breakdowns) renderBreakdowns(section.querySelector('.breakdowns'), data.breakdowns);
-        if (data.volume) renderVolume(section.querySelector('.volume'), data.volume);
-        if (data.mc) renderMc(section.querySelector('.mc'), data.mc);
+        if (token !== state.token) return;
+        state.data[sec.key] = data;
+        renderSection(sec, data);
         renderTally();
+        if (sec.key === 'uncertainty' || sec.key === 'other') renderSide();
     } catch (err) {
-        if (token === loadToken) checksEl.replaceChildren(h('div', { class: 'err' }, `Failed: ${err.message}`));
+        if (token !== state.token) return;
+        const g = $(`g-${sec.key}`);
+        g.replaceChildren(g.firstChild, h('div', { class: 'err' }, `failed: ${err.message}`));
     }
 }
 
 function load() {
-    loadToken += 1;
-    Object.keys(tally).forEach(k => { tally[k] = 0; });
+    state.token += 1;
+    state.data = {};
+    state.axis = null;
+    closeSheet();
+    renderAxis(null);
+    renderGroups();
     renderTally();
-    for (const sel of ['.histograms', '.breakdowns', '.volume', '.mc']) {
-        document.querySelectorAll(sel).forEach(el => el.replaceChildren());
-    }
-    SECTIONS.forEach(name => loadSection(name, loadToken));
+    $('histRow').replaceChildren();
+    $('volume').replaceChildren();
+    $('mc').replaceChildren();
+    SECTIONS.forEach(sec => loadSection(sec, state.token));
 }
 
-windowSel.addEventListener('change', load);
+$('window').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-w]');
+    if (!btn || btn.dataset.w === state.window) return;
+    $('window').querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b === btn)));
+    state.window = btn.dataset.w;
+    load();
+});
+$('window').querySelectorAll('button').forEach(b => { b.setAttribute('role', 'radio'); if (!b.hasAttribute('aria-checked')) b.setAttribute('aria-checked', 'false'); });
+
+function tick() {
+    $('clock').textContent = `REC \u25cf ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+tick();
+setInterval(tick, 30e3);
 load();
