@@ -21,7 +21,7 @@ const STEP_UNIT = { hour: 'per hour', day: 'per day', week: 'per week' };
 const fmt = new Intl.NumberFormat();
 const $ = id => document.getElementById(id);
 
-const state = { window: '30d', token: 0, data: {}, axis: null, open: null };
+const state = { window: '30d', token: 0, data: {}, failed: new Set(), axis: null, open: null };
 
 // ---------------------------------------------------------------- DOM helpers (API text only ever via textContent)
 
@@ -103,16 +103,17 @@ function fmtTick(d, step) {
 }
 
 function renderAxis(trace) {
-    const axis = $('axis');
-    axis.replaceChildren();
-    if (!trace) return;
-    state.axis = trace;
-    const n = trace.counts.length;
-    for (let k = 0; k <= 6; k += 1) {
-        const i = Math.min(n - 1, Math.round(k * n / 6));
-        axis.append(h('span', { style: `left:${(100 * k) / 6}%` }, fmtTick(bucketTime(trace.start, trace.step, i), trace.step)));
+    if (trace) state.axis = trace;
+    for (const axis of [$('axis'), $('attnAxis')]) {
+        axis.replaceChildren();
+        if (!trace) continue;
+        const n = trace.counts.length;
+        for (let k = 0; k <= 6; k += 1) {
+            const i = Math.min(n - 1, Math.round(k * n / 6));
+            axis.append(h('span', { style: `left:${(100 * k) / 6}%` }, fmtTick(bucketTime(trace.start, trace.step, i), trace.step)));
+        }
+        axis.append(h('span', { class: 'unit' }, `UTC \u00b7 ${STEP_UNIT[trace.step]}`));
     }
-    axis.append(h('span', { class: 'unit' }, `UTC \u00b7 ${STEP_UNIT[trace.step]}`));
 }
 
 // ---------------------------------------------------------------- strips
@@ -159,7 +160,23 @@ function noteFor(check) {
     return [h('span', {}, check.detail)];
 }
 
-function strip(check) {
+// The next step for a flagged check, shown under its title in the attention view.
+const TODO = {
+    missing: 'Open the rows: does USGS send them without these fields, or does the loader drop them?',
+    range: 'Open the rows and compare with the USGS event page; adjust the range if the value is real.',
+    unparseable: 'Open the rows: a USGS format change or a CSV quoting problem in the loader.',
+    future: 'Open the rows: a bad origin time at USGS or a time zone bug in parsing.',
+    updated_before: 'Open the rows: clock or parsing problem on time or updated.',
+    only_csv: 'Re-run the GeoJSON load for these days, then check whether USGS returns the ids.',
+    only_geojson: 'Re-run the CSV load for these days, then check whether USGS returns the ids.',
+    field_diff: 'Open the rows: if updated also differs it is revision skew; otherwise the formats disagree.',
+    freshness: 'The daily load is behind USGS: check the last run above.',
+    revision_skew: 'One table loaded a newer revision: re-run the daily load for the stale table.',
+    reconcile: 'Row count differs from USGS: positive = deleted at USGS, negative = not loaded.',
+};
+const todo = c => TODO[c.id] ?? TODO[c.id.replace(/_(csv|geojson)$/, '')];
+
+function strip(check, { withTodo = false } = {}) {
     const action = ACTIONS.find(a => a.key === check.action);
     const st = status(check);
     const pct = check.total ? `${(100 * check.count / check.total).toFixed(check.count && check.count * 1000 < check.total ? 3 : 1)}%` : '';
@@ -171,7 +188,8 @@ function strip(check) {
         h('div', { class: 'label' },
             h('span', { class: check.threshold ? 'code threshold' : 'code', title: check.threshold ?? '' },
                 check.threshold ?? code(action.prefix, check.id)),
-            h('span', { class: 'title', title: check.title }, check.title)),
+            h('span', { class: 'title', title: check.title }, check.title),
+            withTodo && todo(check) ? h('span', { class: 'todo', title: todo(check) }, todo(check)) : null),
         plot,
         h('div', { class: 'tail' },
             h('span', { class: 'count' }, fmt.format(check.count), pct ? h('small', {}, pct) : null),
@@ -209,18 +227,128 @@ function renderSection(data) {
         if (after) g.insertBefore(el, after); else g.insertBefore(el, g.querySelector('.loading'));
     }
     renderGroupCounts();
+    renderFocus();
     const t = data.checks.find(c => c.trace)?.trace;
     if (t && (!state.axis || state.axis.start !== t.start || state.axis.counts.length !== t.counts.length)) renderAxis(t);
 }
 
+// ---------------------------------------------------------------- attention view
+
+const RANK = { investigate: 0, pipeline: 1 };
+
+function renderFocus() {
+    const all = SECTIONS.flatMap(k => state.data[k]?.checks ?? []);
+    const done = SECTIONS.every(k => state.data[k] || state.failed.has(k));
+    const act = all.filter(c => c.action in RANK && c.count > 0)
+        .sort((a, b) => RANK[a.action] - RANK[b.action] || b.count - a.count);
+    const list = $('attnStrips');
+    const items = [];
+    let last = null;
+    for (const c of act) {
+        if (c.action !== last) {
+            const a = ACTIONS.find(x => x.key === c.action);
+            items.push(h('div', { class: 'group' }, a.label, h('small', {}, a.note)));
+            last = c.action;
+        }
+        items.push(strip(c, { withTodo: true }));
+    }
+    if (!act.length) items.push(h('div', { class: done ? 'clear' : 'loading' }, done ? 'Nothing needs action in this window.' : 'recording\u2026'));
+    else if (!done) items.push(h('div', { class: 'loading' }, 'still recording\u2026'));
+    list.replaceChildren(...items);
+
+    const passing = all.filter(c => c.action in RANK && c.count === 0).length;
+    const info = all.filter(c => !(c.action in RANK)).length;
+    const toDeck = h('button', { type: 'button', class: 'linkbtn' }, 'All checks \u2192');
+    toDeck.addEventListener('click', () => setView('deck'));
+    $('rest').replaceChildren(
+        h('span', { class: 'stamp pass' }, 'OK'), h('span', {}, `${passing} checks passing`),
+        h('span', { class: 'sep' }, '\u00b7'),
+        h('span', {}, `${info} threshold and review checks, uncertainty and completeness`),
+        toDeck,
+        ...[...state.failed].map(k => h('span', { class: 'err' }, `${k} checks failed to run`)));
+}
+
+function setView(v) {
+    $('view').querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.v === v)));
+    $('focus').classList.toggle('hidden', v !== 'focus');
+    $('deck').classList.toggle('hidden', v !== 'deck');
+    closeSheet();
+    if (v === 'deck') renderSide();
+}
+$('view').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) setView(b.dataset.v); });
+$('view').querySelectorAll('button').forEach(b => b.setAttribute('role', 'radio'));
+
+// ---------------------------------------------------------------- daily run
+
+function ago(ms) {
+    const h_ = ms / 3600e3;
+    return h_ < 1 ? `${Math.round(ms / 60e3)} min ago` : h_ < 48 ? `${Math.round(h_)} h ago` : `${Math.round(h_ / 24)} days ago`;
+}
+
+const localFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+function renderRun(data) {
+    const el = $('run');
+    const runs = data.runs ?? [];
+    if (!runs.length) { el.replaceChildren(h('div', { class: 'loading' }, 'No daily runs recorded.')); return; }
+    const last = runs[0];
+    const ok = last.conclusion === 'success';
+    const st = last.conclusion == null ? 'info' : ok ? 'pass' : 'fail';
+    const when = new Date(last.started);
+    const rows = last.rows ? Object.entries(last.rows).map(([t, n]) => h('span', {}, `${t} `, h('b', {}, n == null ? '\u2014' : fmt.format(n)), ' rows')) : [];
+    const link = last.url ? h('a', { href: last.url, target: '_blank', rel: 'noopener' }, 'run log \u2197') : null;
+
+    // history: one tick per run, oldest left; failed runs drawn as red crosses
+    const hist = runs.slice(0, 30).reverse();
+    const W = 300, H = 40, step = W / Math.max(hist.length, 1);
+    const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'runhist', role: 'img', 'aria-label': 'Recent daily runs' });
+    svg.append(s('line', { class: 'axisline', x1: 0, x2: W, y1: H - 6, y2: H - 6 }));
+    hist.forEach((r, i) => {
+        const x = i * step + step / 2;
+        const g = s('g', { class: `tick ${r.conclusion === 'success' ? 'ok' : r.conclusion == null ? 'running' : 'bad'}` });
+        if (r.conclusion === 'success') g.append(s('line', { x1: x, x2: x, y1: H - 6, y2: 8 }));
+        else if (r.conclusion == null) g.append(s('circle', { cx: x, cy: H - 16, r: 3 }));
+        else { g.append(s('line', { x1: x - 4, x2: x + 4, y1: H - 20, y2: H - 12 })); g.append(s('line', { x1: x + 4, x2: x - 4, y1: H - 20, y2: H - 12 })); }
+        g.append(s('rect', { class: 'hit', x: x - step / 2, y: 0, width: step, height: H }));
+        svg.append(hoverable(g, r.conclusion ?? 'in progress', `${localFmt.format(new Date(r.started))}${r.error ? ` \u00b7 ${r.error}` : ''}`));
+    });
+    const fails = runs.filter(r => r.conclusion && r.conclusion !== 'success').length;
+
+    el.replaceChildren(
+        h('div', { class: 'run-main' },
+            h('h2', {}, 'Last daily run'),
+            h('div', { class: 'run-line' },
+                h('span', { class: 'run-when' }, localFmt.format(when)),
+                h('span', { class: 'run-ago' }, ago(Date.now() - when)),
+                h('span', { class: `stamp big ${st}` }, ok ? 'SUCCEEDED' : last.conclusion == null ? 'RUNNING' : last.conclusion.toUpperCase())),
+            last.error ? h('div', { class: 'run-error' }, last.error) : null,
+            h('div', { class: 'run-rows' }, rows, link)),
+        h('div', { class: 'run-hist' },
+            h('h2', {}, `Last ${hist.length} runs `, h('small', {}, fails ? `${fails} failed` : 'all succeeded')),
+            svg,
+            data.source ? h('div', { class: 'run-src' }, `source: ${data.source}`) : null));
+}
+
+async function loadRuns(token) {
+    try {
+        const resp = await fetch('/api/admin/runs');
+        if (!resp.ok) throw new Error(resp.status === 404 ? 'run status source not wired up yet' : `${resp.status} ${resp.statusText}`);
+        const data = await resp.json();
+        if (token === state.token) renderRun(data);
+    } catch (err) {
+        if (token === state.token) $('run').replaceChildren(h('div', { class: 'err' }, `Daily run status unavailable: ${err.message}`));
+    }
+}
+
 function renderTally() {
     const t = { fail: 0, warn: 0, info: 0, pass: 0 };
-    document.querySelectorAll('.strip').forEach(el => { t[status(el.check)] += 1; });
+    document.querySelectorAll('#strips .strip').forEach(el => { t[status(el.check)] += 1; });
     $('tally').replaceChildren(...Object.entries(t).map(([k, n]) => h('span', { class: k }, `${n} ${STAMP[k]}`)));
 }
 
-// crosshair across the whole drum, snapped to the bucket under the pointer
-const drum = $('drum'), cursor = $('cursor');
+// crosshair across a drum, snapped to the bucket under the pointer
+for (const drum of [$('drum'), $('attn')]) {
+const cursor = drum.querySelector('.cursor');
 drum.addEventListener('pointermove', e => {
     const plot = e.target.closest?.('.strip')?.querySelector('.plot') ?? drum.querySelector('.strip .plot');
     const trace = e.target.closest?.('.strip')?.check?.trace;
@@ -237,6 +365,7 @@ drum.addEventListener('pointermove', e => {
     else showTip(e.clientX, e.clientY, when, '');
 });
 drum.addEventListener('pointerleave', () => { cursor.classList.add('hidden'); hideTip(); });
+}
 
 // ---------------------------------------------------------------- log sheet
 
@@ -420,6 +549,7 @@ function renderMc() {
 }
 
 function renderSide() {
+    if ($('deck').classList.contains('hidden')) return;  // drawn in pixels: wait until it has a size
     renderHists();
     renderVolume();
     renderMc();
@@ -468,6 +598,8 @@ function load() {
     $('histRow').replaceChildren();
     $('volume').replaceChildren();
     $('mc').replaceChildren();
+    renderFocus();
+    loadRuns(state.token);
     SECTIONS.forEach(sec => loadSection(sec, state.token));
 }
 

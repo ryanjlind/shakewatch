@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, abort, jsonify, render_template, request
 
-from web import quality
+from web import quality, runs as run_status
 from web.db import cursor
 
 bp = Blueprint("main", __name__)
@@ -132,6 +132,11 @@ ADMIN_WINDOWS = {**WINDOWS, "all": None}
 @bp.get("/admin")
 def admin():
     return render_template("admin.html")
+
+
+@bp.get("/api/admin/runs")
+def admin_runs():
+    return jsonify(run_status.runs(cursor()))
 
 
 @bp.get("/api/admin/<section>")

@@ -23,6 +23,7 @@ import os
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import duckdb
@@ -200,17 +201,18 @@ def month_starts(start: datetime, end: datetime):
         cur = nxt
 
 
-def backfill(con, years: int, tmpdir: str) -> None:
+def backfill(con, years: int, tmpdir: str, rows: dict) -> None:
     end = datetime.now(timezone.utc)
     start = end.replace(year=end.year - years)
     for fmt in LOADERS:
         total = 0
         for m_start, m_end in month_starts(start, end):
             total += load_range(con, fmt, m_start, m_end, {}, tmpdir)
+        rows[fmt] = total
         log.info("%s backfill done: %d events", fmt, total)
 
 
-def daily(con, tmpdir: str) -> None:
+def daily(con, tmpdir: str, rows: dict) -> None:
     end = datetime.now(timezone.utc) + timedelta(days=1)
     bounds = {
         "csv": "SELECT min(time), max(updated) FROM events_csv",
@@ -227,6 +229,7 @@ def daily(con, tmpdir: str) -> None:
         max_updated = max_updated.replace(tzinfo=timezone.utc) if max_updated.tzinfo is None else max_updated
         # starttime must be explicit: USGS defaults it to 30 days ago, which would miss older revisions.
         total = load_range(con, fmt, min_time, end, {"updatedafter": iso(max_updated)}, tmpdir)
+        rows[fmt] = total
         log.info("%s daily done: %d events updated after %s", fmt, total, iso(max_updated))
 
 
@@ -247,13 +250,52 @@ def main() -> int:
     else:
         con = duckdb.connect(args.db)
     ensure_tables(con)
-    with tempfile.TemporaryDirectory() as tmpdir:
-        if args.mode == "backfill":
-            backfill(con, args.years, tmpdir)
-        else:
-            daily(con, tmpdir)
+    started = datetime.now(timezone.utc)
+    rows: dict[str, int] = {}
+    error = None
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            if args.mode == "backfill":
+                backfill(con, args.years, tmpdir, rows)
+            else:
+                daily(con, tmpdir, rows)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        record_run(con, args.mode, started, rows, error)
     return 0
 
 
+def record_run(con, mode: str, started: datetime, rows: dict, error: str | None) -> None:
+    """One row per loader run in load_runs. Runs that fail before connecting can't write here;
+    the /admin page gets those from the GitHub Actions API."""
+    try:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS load_runs (
+                run_id VARCHAR, mode VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP,
+                status VARCHAR, error VARCHAR, rows_csv BIGINT, rows_geojson BIGINT)
+        """)
+        run_id = os.environ.get("GITHUB_RUN_ID") or f"local-{uuid.uuid4()}"
+        con.execute(
+            "INSERT INTO load_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [run_id, mode, started.replace(tzinfo=None), datetime.now(timezone.utc).replace(tzinfo=None),
+             "failure" if error else "success", error, rows.get("csv"), rows.get("geojson")],
+        )
+    except Exception:  # never mask the load's own outcome
+        log.exception("could not record run in load_runs")
+
+
+def run() -> int:
+    try:
+        return main()
+    except Exception as exc:
+        if os.environ.get("GITHUB_ACTIONS"):
+            # An ::error:: line becomes a check-run annotation, which /admin shows for failed runs.
+            msg = f"{type(exc).__name__}: {exc}".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=Daily load failed::{msg}", flush=True)
+        raise
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())
