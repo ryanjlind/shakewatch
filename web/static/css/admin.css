@@ -124,7 +124,7 @@ svg .anom { fill: var(--paper-2); stroke: var(--red); stroke-width: 1.5; }
 svg .cell:hover, svg .cell:focus { stroke: var(--red); stroke-width: 1.5; outline: none; }
 
 /* ---- log sheet (check detail) covers the side column */
-.sheet { position: absolute; inset: 0; background-color: #fbf8f0; display: flex; flex-direction: column; min-height: 0;
+.sheet { position: fixed; z-index: 5; top: 51px; right: 0; bottom: 0; width: min(600px, 44vw); background-color: #fbf8f0; display: flex; flex-direction: column; min-height: 0;
          box-shadow: -6px 0 14px rgba(0, 0, 0, 0.12); border-left: 1px solid var(--ink-3);
          background-image: linear-gradient(to bottom, transparent 21px, rgba(80, 120, 170, 0.16) 22px); background-size: 100% 22px; }
 .sheet::before { content: ""; position: absolute; top: 0; bottom: 0; left: 34px; border-left: 1px solid rgba(179, 38, 30, 0.35); }
@@ -152,4 +152,47 @@ td.n { text-align: right; }
 @media (max-height: 820px) {
     .strip .code:not(.threshold) { display: none; }
     .group { padding-top: 4px; }
+}
+
+/* ---- view switch */
+.views button { letter-spacing: 0.08em; }
+
+/* ---- attention view: last run, then only what needs action */
+.focus { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+.run { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 32px; align-items: start; padding: 18px 28px 16px 14px;
+       border-bottom: 1px solid var(--grid-major); background: var(--paper-2); }
+.run .loading, .run .err { padding: 0; }
+.run-main { padding-left: 0; min-width: 0; }
+.run h2 { color: var(--ink-2); }
+.run-line { display: flex; align-items: center; gap: 16px; margin: 4px 0 6px; }
+.run-when { font: 600 24px/1.1 var(--mono); }
+.run-ago { color: var(--ink-2); font-size: 13px; }
+.stamp.big { font-size: 15px; padding: 5px 9px 4px; border-width: 2.5px; transform: rotate(-3deg); }
+.run-error { color: var(--red); font-size: 13px; margin: 2px 0 6px; white-space: pre-wrap; max-height: 3.6em; overflow: hidden; }
+.run-rows { display: flex; gap: 22px; color: var(--ink-2); }
+.run-rows b { color: var(--ink); font-weight: 600; }
+.run-rows a { color: var(--ink-2); }
+.run-hist small { font: 400 10px var(--mono); letter-spacing: 0; text-transform: none; color: var(--ink-3); }
+.runhist { width: 100%; height: 44px; display: block; }
+.runhist .tick line { stroke: var(--ink); stroke-width: 1.5; }
+.runhist .tick.bad line { stroke: var(--red); stroke-width: 2; }
+.runhist .tick.running circle { fill: none; stroke: var(--amber); stroke-width: 1.5; }
+.runhist .hit { fill: transparent; }
+.runhist .tick:hover .hit, .runhist .tick:focus .hit { fill: rgba(29, 27, 24, 0.08); }
+.runhist .tick:focus { outline: none; }
+.run-src { color: var(--ink-3); font-size: 10px; }
+
+.drum.attention { --label-w: 420px; border-right: 0; }
+.drum.attention .strips { justify-content: flex-start; }
+.drum.attention .strip { flex: 0 1 64px; min-height: 40px; }
+.drum.attention .strip .title { font-size: 13px; font-weight: 500; }
+.strip .todo { color: var(--ink-2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clear { padding: 28px 14px; font: 500 16px var(--mono); color: var(--green); }
+.rest { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--grid-major); color: var(--ink-2); }
+.rest .stamp { transform: none; }
+.rest .sep { color: var(--ink-3); }
+.rest .linkbtn { margin-left: 6px; font-size: 12px; }
+.rest .err { padding: 0; }
+@media (max-height: 820px) {
+    .drum.attention .strip { flex-basis: 52px; }
 }

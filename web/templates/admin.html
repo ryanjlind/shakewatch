@@ -15,6 +15,10 @@
             <span class="brand">SHAKEWATCH</span>
             <span class="model">DQ-1 data quality recorder</span>
         </div>
+        <nav class="speeds views" id="view" role="radiogroup" aria-label="View">
+            <button type="button" data-v="focus" aria-checked="true">ATTENTION</button>
+            <button type="button" data-v="deck">ALL CHECKS</button>
+        </nav>
         <nav class="speeds" id="window" role="radiogroup" aria-label="Window">
             <button type="button" data-w="1d">24H</button>
             <button type="button" data-w="7d">7D</button>
@@ -28,11 +32,23 @@
         <a class="maplink" href="{{ url_for('main.index') }}">Map &rarr;</a>
     </header>
 
-    <main class="deck">
+    <main class="focus" id="focus">
+        <section class="run" id="run" aria-label="Last daily run">
+            <div class="loading">reading run log&hellip;</div>
+        </section>
+        <section class="drum attention" id="attn" aria-label="Checks that need action">
+            <div class="axis" id="attnAxis"></div>
+            <div class="strips" id="attnStrips"><div class="loading">recording&hellip;</div></div>
+            <div class="cursor hidden"></div>
+        </section>
+        <footer class="rest" id="rest"></footer>
+    </main>
+
+    <main class="deck hidden" id="deck">
         <section class="drum" id="drum" aria-label="Check traces">
             <div class="axis" id="axis"></div>
             <div class="strips" id="strips"></div>
-            <div class="cursor hidden" id="cursor"></div>
+            <div class="cursor hidden"></div>
         </section>
 
         <aside class="side" id="side">
@@ -55,15 +71,16 @@
                 <div class="chart" id="mc"></div>
             </div>
 
-            <div class="sheet hidden" id="sheet" role="dialog" aria-modal="false" aria-labelledby="sheetTitle">
-                <div class="sheet-head">
-                    <h2 id="sheetTitle"></h2>
-                    <button type="button" class="close" id="sheetClose" aria-label="Close">&times;</button>
-                </div>
-                <div class="sheet-body" id="sheetBody"></div>
-            </div>
         </aside>
     </main>
+
+    <div class="sheet hidden" id="sheet" role="dialog" aria-modal="false" aria-labelledby="sheetTitle">
+        <div class="sheet-head">
+            <h2 id="sheetTitle"></h2>
+            <button type="button" class="close" id="sheetClose" aria-label="Close">&times;</button>
+        </div>
+        <div class="sheet-body" id="sheetBody"></div>
+    </div>
 
     <div id="tip" class="tip hidden" role="status"></div>
     <script type="module" src="{{ url_for('static', filename='js/admin.js') }}"></script>
